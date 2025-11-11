@@ -41,6 +41,7 @@ class NearbyDevicesService extends ReduxNotifier<NearbyDevicesState> {
     runningIps: {},
     devices: {},
     signalingDevices: {},
+    bluetoothDevices: {},
   );
 }
 
@@ -63,6 +64,7 @@ class ClearFoundDevicesAction extends ReduxAction<NearbyDevicesService, NearbyDe
   NearbyDevicesState reduce() {
     return state.copyWith(
       devices: {},
+      bluetoothDevices: {},
     );
   }
 }
@@ -128,6 +130,45 @@ class UnregisterSignalingDeviceAction extends ReduxAction<NearbyDevicesService, 
     return state.copyWith(
       signalingDevices: {
         for (final entry in state.signalingDevices.entries) entry.key: entry.value.where((e) => e.signalingId != signalingId).toSet(),
+      },
+    );
+  }
+}
+
+class RegisterBluetoothDeviceAction extends AsyncReduxAction<NearbyDevicesService, NearbyDevicesState> {
+  final Device device;
+
+  RegisterBluetoothDeviceAction(this.device);
+
+  @override
+  Future<NearbyDevicesState> reduce() async {
+    final favoriteDevice = notifier._favoriteService.state.firstWhereOrNull((e) => e.fingerprint == device.fingerprint);
+    if (favoriteDevice != null && !favoriteDevice.customAlias) {
+      await external(notifier._favoriteService).dispatchAsync(UpdateFavoriteAction(favoriteDevice.copyWith(alias: device.alias)));
+    } else {
+      await Future.microtask(() {});
+    }
+
+    return state.copyWith(
+      bluetoothDevices: {
+        ...state.bluetoothDevices,
+        device.fingerprint: device,
+      },
+    );
+  }
+}
+
+class UnregisterBluetoothDeviceAction extends ReduxAction<NearbyDevicesService, NearbyDevicesState> {
+  final String fingerprint;
+
+  UnregisterBluetoothDeviceAction(this.fingerprint);
+
+  @override
+  NearbyDevicesState reduce() {
+    return state.copyWith(
+      bluetoothDevices: {
+        for (final entry in state.bluetoothDevices.entries)
+          if (entry.key != fingerprint) entry.key: entry.value,
       },
     );
   }

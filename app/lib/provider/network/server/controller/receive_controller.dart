@@ -8,15 +8,14 @@ import 'package:common/constants.dart';
 import 'package:common/model/device.dart';
 import 'package:common/model/dto/info_dto.dart';
 import 'package:common/model/dto/info_register_dto.dart';
+import 'package:common/model/dto/multicast_dto.dart';
 import 'package:common/model/dto/prepare_upload_request_dto.dart';
 import 'package:common/model/dto/prepare_upload_response_dto.dart';
 import 'package:common/model/dto/register_dto.dart';
 import 'package:common/model/file_status.dart';
 import 'package:common/model/file_type.dart';
 import 'package:common/model/session_status.dart';
-import 'package:flutter/cupertino.dart';
 import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart';
 import 'package:localsend_app/model/state/send/send_session_state.dart';
 import 'package:localsend_app/model/state/server/receive_session_state.dart';
 import 'package:localsend_app/model/state/server/receiving_file.dart';
@@ -823,6 +822,218 @@ class ReceiveController {
       ),
     );
     server.ref.notifier(progressProvider).removeSession(sessionId);
+  }
+
+  Device buildBluetoothSenderDevice(PrepareUploadRequestDto dto) {
+    return Device(
+      signalingId: null,
+      ip: null,
+      version: dto.info.version ?? protocolVersion,
+      port: dto.info.port ?? server.getState().port,
+      https: dto.info.protocol == null ? server.getState().https : dto.info.protocol == ProtocolType.https,
+      fingerprint: dto.info.fingerprint ?? '',
+      alias: dto.info.alias,
+      deviceModel: dto.info.deviceModel,
+      deviceType: dto.info.deviceType ?? DeviceType.mobile,
+      download: dto.info.download ?? false,
+      discoveryMethods: {BluetoothDiscovery()},
+    );
+  }
+
+  Future<PrepareUploadResponseDto?> handleBluetoothPrepareUpload({
+    required Device sender,
+    required PrepareUploadRequestDto dto,
+  }) async {
+    if (server.getState().session != null || dto.files.isEmpty) {
+      return null;
+    }
+
+    final settings = server.ref.read(settingsProvider);
+    final destinationDir = settings.destination ?? await getDefaultDestinationDirectory();
+    final cacheDir = await getCacheDirectory();
+    final sessionId = _uuid.v4();
+
+    server.setState(
+      (oldState) => oldState?.copyWith(
+        session: ReceiveSessionState(
+          sessionId: sessionId,
+          status: SessionStatus.waiting,
+          sender: sender,
+          senderAlias: sender.alias,
+          files: {
+            for (final file in dto.files.values)
+              file.id: ReceivingFile(
+                file: file,
+                status: FileStatus.queue,
+                token: null,
+                desiredName: file.fileName,
+                path: null,
+                savedToGallery: false,
+                errorMessage: null,
+              ),
+          },
+          startTime: null,
+          endTime: null,
+          destinationDirectory: destinationDir,
+          cacheDirectory: cacheDir,
+          saveToGallery: checkPlatformWithGallery() && settings.saveToGallery,
+          createdDirectories: {},
+          responseHandler: null,
+        ),
+      ),
+    );
+
+    server.setState(
+      (oldState) {
+        final receiveState = oldState!.session!;
+        return oldState.copyWith(
+          session: receiveState.copyWith(
+            status: SessionStatus.sending,
+            files: Map.fromEntries(
+              receiveState.files.values.map(
+                (entry) => MapEntry(
+                  entry.file.id,
+                  entry.copyWith(
+                    status: FileStatus.queue,
+                    token: _uuid.v4(),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+
+    final files = {
+      for (final file in server.getState().session!.files.values.where((f) => f.token != null)) file.file.id: file.token!,
+    };
+
+    return PrepareUploadResponseDto(
+      sessionId: sessionId,
+      files: files.cast(),
+    );
+  }
+
+  Future<void> handleBluetoothFile({
+    required String fileId,
+    required String token,
+    required int size,
+    required Stream<List<int>> stream,
+  }) async {
+    final receiveState = server.getState().session;
+    if (receiveState == null) {
+      throw StateError('No active session');
+    }
+
+    final receivingFile = receiveState.files[fileId];
+    if (receivingFile == null || receivingFile.token != token) {
+      throw StateError('Invalid token for bluetooth transfer');
+    }
+
+    server.setState(
+      (oldState) => oldState?.copyWith(
+        session: receiveState.copyWith(
+          files: {...receiveState.files}
+            ..update(
+              fileId,
+              (_) => receivingFile.copyWith(
+                status: FileStatus.sending,
+              ),
+            ),
+          startTime: receiveState.startTime ?? DateTime.now().millisecondsSinceEpoch,
+          status: SessionStatus.sending,
+        ),
+      ),
+    );
+
+    final fileType = receivingFile.file.fileType;
+    final shouldSaveToGallery = receiveState.saveToGallery && (fileType == FileType.image || fileType == FileType.video);
+
+    String? filePath;
+    bool savedToGallery = false;
+    try {
+      (savedToGallery, filePath) = await saveFile(
+        destinationDirectory: receiveState.destinationDirectory,
+        fileName: receivingFile.desiredName!,
+        saveToGallery: shouldSaveToGallery,
+        isImage: fileType == FileType.image,
+        stream: stream.map((chunk) => chunk is Uint8List ? chunk : Uint8List.fromList(chunk)),
+        onProgress: (savedBytes) {
+          if (size != 0) {
+            server.ref
+                .notifier(progressProvider)
+                .setProgress(
+                  sessionId: receiveState.sessionId,
+                  fileId: fileId,
+                  progress: savedBytes / size,
+                );
+          }
+        },
+        lastModified: receivingFile.file.metadata?.lastModified,
+        lastAccessed: receivingFile.file.metadata?.lastAccessed,
+        androidSdkInt: server.ref.read(deviceInfoProvider).androidSdkInt,
+        createdDirectories: receiveState.createdDirectories,
+      );
+
+      server.setState(
+        (oldState) => oldState?.copyWith(
+          session: oldState.session?.fileFinished(
+            fileId: fileId,
+            status: FileStatus.finished,
+            path: filePath,
+            savedToGallery: savedToGallery,
+            errorMessage: null,
+          ),
+        ),
+      );
+
+      await server.ref
+          .redux(receiveHistoryProvider)
+          .dispatchAsync(
+            AddHistoryEntryAction(
+              entryId: fileId,
+              fileName: receivingFile.desiredName!,
+              fileType: receivingFile.file.fileType,
+              path: filePath,
+              savedToGallery: savedToGallery,
+              isMessage: false,
+              fileSize: size,
+              senderAlias: receiveState.senderAlias,
+              timestamp: DateTime.now().toUtc(),
+            ),
+          );
+    } catch (e, st) {
+      server.setState(
+        (oldState) => oldState?.copyWith(
+          session: oldState.session?.fileFinished(
+            fileId: fileId,
+            status: FileStatus.failed,
+            path: null,
+            savedToGallery: false,
+            errorMessage: e.toString(),
+          ),
+        ),
+      );
+      _logger.severe('Failed to save bluetooth file', e, st);
+    }
+
+    final session = server.getState().session;
+    if (session == null) {
+      return;
+    }
+
+    if (session.files.values.map((e) => e.status).isFinishedOrError) {
+      final hasError = session.files.values.any((f) => f.status == FileStatus.failed);
+      server.setState(
+        (oldState) => oldState?.copyWith(
+          session: oldState.session?.copyWith(
+            status: hasError ? SessionStatus.finishedWithErrors : SessionStatus.finished,
+            endTime: DateTime.now().millisecondsSinceEpoch,
+          ),
+        ),
+      );
+    }
   }
 }
 

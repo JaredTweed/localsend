@@ -12,6 +12,7 @@ import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
+import org.localsend.localsend_app.bluetooth.BluetoothBridge
 
 
 private const val CHANNEL = "org.localsend.localsend_app/localsend"
@@ -75,6 +76,7 @@ class MainActivity : FlutterActivity() {
                 else -> result.notImplemented()
             }
         }
+        BluetoothBridge(this, flutterEngine.dartExecutor.binaryMessenger)
     }
 
     private fun isAnimationsEnabled() : Boolean {

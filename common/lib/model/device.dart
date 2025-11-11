@@ -35,9 +35,15 @@ class SignalingDiscovery extends DiscoveryMethod with SignalingDiscoveryMappable
   const SignalingDiscovery({required this.signalingServer});
 }
 
+@MappableClass()
+class BluetoothDiscovery extends DiscoveryMethod with BluetoothDiscoveryMappable {
+  const BluetoothDiscovery();
+}
+
 enum TransmissionMethod {
   http('HTTP'),
-  webrtc('WebRTC');
+  webrtc('WebRTC'),
+  bluetooth('Bluetooth');
 
   final String label;
 
@@ -68,10 +74,13 @@ class Device with DeviceMappable {
   Set<TransmissionMethod> get transmissionMethods {
     bool http = false;
     bool webrtc = false;
+    bool bluetooth = false;
 
     for (final method in discoveryMethods) {
       if (method is SignalingDiscovery) {
         webrtc = true;
+      } else if (method is BluetoothDiscovery) {
+        bluetooth = true;
       } else {
         http = true;
       }
@@ -83,6 +92,9 @@ class Device with DeviceMappable {
     }
     if (webrtc) {
       methods.add(TransmissionMethod.webrtc);
+    }
+    if (bluetooth) {
+      methods.add(TransmissionMethod.bluetooth);
     }
 
     return methods;

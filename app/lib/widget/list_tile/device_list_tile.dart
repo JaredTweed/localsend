@@ -1,7 +1,6 @@
 import 'package:common/model/device.dart';
 import 'package:flutter/material.dart';
 import 'package:localsend_app/util/device_type_ext.dart';
-import 'package:localsend_app/util/ip_helper.dart';
 import 'package:localsend_app/widget/custom_progress_bar.dart';
 import 'package:localsend_app/widget/device_bage.dart';
 import 'package:localsend_app/widget/list_tile/custom_list_tile.dart';
@@ -53,18 +52,7 @@ class DeviceListTile extends StatelessWidget {
               child: CustomProgressBar(progress: progress!),
             )
           else ...[
-            if (device.ip != null)
-              DeviceBadge(
-                backgroundColor: badgeColor,
-                foregroundColor: Theme.of(context).colorScheme.onSecondaryContainer,
-                label: 'LAN • HTTP',
-              )
-            else
-              DeviceBadge(
-                backgroundColor: badgeColor,
-                foregroundColor: Theme.of(context).colorScheme.onSecondaryContainer,
-                label: 'WebRTC',
-              ),
+            ..._buildTransmissionBadges(device, context, badgeColor),
             if (device.deviceModel != null)
               DeviceBadge(
                 backgroundColor: badgeColor,
@@ -77,4 +65,52 @@ class DeviceListTile extends StatelessWidget {
       onTap: onTap,
     );
   }
+}
+
+Iterable<Widget> _buildTransmissionBadges(Device device, BuildContext context, Color badgeColor) {
+  final methods = device.transmissionMethods;
+  final color = Theme.of(context).colorScheme.onSecondaryContainer;
+  final badges = <Widget>[];
+
+  if (methods.contains(TransmissionMethod.http)) {
+    badges.add(
+      DeviceBadge(
+        backgroundColor: badgeColor,
+        foregroundColor: color,
+        label: 'LAN • HTTP',
+      ),
+    );
+  }
+
+  if (methods.contains(TransmissionMethod.webrtc)) {
+    badges.add(
+      DeviceBadge(
+        backgroundColor: badgeColor,
+        foregroundColor: color,
+        label: 'WebRTC',
+      ),
+    );
+  }
+
+  if (methods.contains(TransmissionMethod.bluetooth)) {
+    badges.add(
+      DeviceBadge(
+        backgroundColor: badgeColor,
+        foregroundColor: color,
+        label: 'BT',
+      ),
+    );
+  }
+
+  if (badges.isEmpty && device.ip == null) {
+    badges.add(
+      DeviceBadge(
+        backgroundColor: badgeColor,
+        foregroundColor: color,
+        label: 'Unknown',
+      ),
+    );
+  }
+
+  return badges;
 }

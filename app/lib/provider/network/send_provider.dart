@@ -1,6 +1,10 @@
 import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+// ignore_for_file: use_build_context_synchronously
 
 import 'package:common/api_route_builder.dart';
 import 'package:common/isolate.dart';
@@ -24,6 +28,8 @@ import 'package:localsend_app/pages/progress_page.dart';
 import 'package:localsend_app/pages/send_page.dart';
 import 'package:localsend_app/provider/device_info_provider.dart';
 import 'package:localsend_app/provider/http_provider.dart';
+import 'package:localsend_app/provider/network/bluetooth/bluetooth_protocol.dart';
+import 'package:localsend_app/provider/network/bluetooth/bluetooth_service.dart';
 import 'package:localsend_app/provider/progress_provider.dart';
 import 'package:localsend_app/provider/selection/selected_sending_files_provider.dart';
 import 'package:localsend_app/provider/settings_provider.dart';
@@ -137,11 +143,22 @@ class SendNotifier extends Notifier<Map<String, SendSessionState>> {
     );
 
     if (!background) {
-      // ignore: use_build_context_synchronously, unawaited_futures
+      // ignore: unawaited_futures
       Routerino.context.push(
         () => SendPage(showAppBar: false, closeSessionOnClose: true, sessionId: sessionId),
         transition: RouterinoTransition.fade(),
       );
+    }
+
+    final supportsBluetooth = target.transmissionMethods.contains(TransmissionMethod.bluetooth);
+    if ((target.ip == null || target.ip!.isEmpty) && supportsBluetooth) {
+      await _startBluetoothSession(
+        sessionId: sessionId,
+        target: target,
+        requestDto: requestDto,
+        background: background,
+      );
+      return;
     }
 
     HttpTextResponse? response;
@@ -168,7 +185,7 @@ class SendNotifier extends Notifier<Map<String, SendSessionState>> {
             await sleepAsync(500);
 
             pin = await showDialog<String>(
-              context: Routerino.context, // ignore: use_build_context_synchronously
+              context: Routerino.context,
               builder: (_) => PinDialog(
                 obscureText: true,
                 showInvalidPin: !pinFirstAttempt,
@@ -222,6 +239,15 @@ class SendNotifier extends Notifier<Map<String, SendSessionState>> {
             return;
         }
       } catch (e) {
+        if (supportsBluetooth) {
+          await _startBluetoothSession(
+            sessionId: sessionId,
+            target: target,
+            requestDto: requestDto,
+            background: background,
+          );
+          return;
+        }
         state = state.updateSession(
           sessionId: sessionId,
           state: (s) => s?.copyWith(
@@ -278,7 +304,7 @@ class SendNotifier extends Notifier<Map<String, SendSessionState>> {
       );
 
       if (state[sessionId]?.background == false) {
-        // ignore: use_build_context_synchronously, unawaited_futures
+        // ignore: unawaited_futures
         Routerino.context.pushRootImmediately(() => const HomePage(initialTab: HomeTab.send, appStart: false));
       }
 
@@ -294,7 +320,7 @@ class SendNotifier extends Notifier<Map<String, SendSessionState>> {
     if (state[sessionId]?.background == false) {
       final background = ref.read(settingsProvider).sendMode == SendMode.multiple;
 
-      // ignore: use_build_context_synchronously, unawaited_futures
+      // ignore: unawaited_futures
       Routerino.context.pushAndRemoveUntil(
         removeUntil: HomePage,
         transition: RouterinoTransition.fade(),
@@ -351,6 +377,168 @@ class SendNotifier extends Notifier<Map<String, SendSessionState>> {
     await Future.wait(futures);
 
     _finish(sessionId: sessionId);
+  }
+
+  Future<void> _startBluetoothSession({
+    required String sessionId,
+    required Device target,
+    required PrepareUploadRequestDto requestDto,
+    required bool background,
+  }) async {
+    final bluetooth = ref.notifier(bluetoothServiceProvider);
+    BluetoothSocket? socket;
+    BluetoothPacketStream? packetStream;
+    try {
+      socket = await bluetooth.connect(target);
+      await socket.ready;
+      packetStream = BluetoothPacketStream(socket);
+      await sendJsonPacket(socket, BluetoothPacketType.handshakeRequest, requestDto.toJson());
+
+      final iterator = StreamIterator(packetStream.stream);
+      if (!await iterator.moveNext()) {
+        throw Exception('No response from receiver');
+      }
+      final responsePacket = iterator.current;
+      if (responsePacket.type != BluetoothPacketType.handshakeResponse) {
+        throw Exception('Received invalid handshake response');
+      }
+      final responseDto = PrepareUploadResponseDto.fromJson(responsePacket.decodeJson());
+
+      if (responseDto.files.isEmpty) {
+        state = state.updateSession(
+          sessionId: sessionId,
+          state: (s) => s?.copyWith(
+            status: SessionStatus.finished,
+          ),
+        );
+        closeSession(sessionId);
+        return;
+      }
+
+      final sendingFiles = {
+        for (final file in state[sessionId]!.files.values)
+          file.file.id: responseDto.files.containsKey(file.file.id)
+              ? file.copyWith(token: responseDto.files[file.file.id])
+              : file.copyWith(status: FileStatus.skipped),
+      };
+
+      if (state[sessionId]?.background == false) {
+        final multiSend = ref.read(settingsProvider).sendMode == SendMode.multiple;
+        unawaited(
+          Routerino.context.pushAndRemoveUntil(
+            removeUntil: HomePage,
+            transition: RouterinoTransition.fade(),
+            builder: () => ProgressPage(
+              showAppBar: multiSend,
+              closeSessionOnClose: !multiSend,
+              sessionId: sessionId,
+            ),
+          ),
+        );
+      }
+
+      state = state.updateSession(
+        sessionId: sessionId,
+        state: (s) => s?.copyWith(
+          status: SessionStatus.sending,
+          remoteSessionId: responseDto.sessionId,
+          files: sendingFiles,
+        ),
+      );
+
+      await _sendFilesBluetooth(sessionId: sessionId, socket: socket, files: sendingFiles);
+      await iterator.cancel();
+    } catch (e, st) {
+      _logger.severe('Bluetooth transfer failed', e, st);
+      state = state.updateSession(
+        sessionId: sessionId,
+        state: (s) => s?.copyWith(
+          status: SessionStatus.finishedWithErrors,
+          errorMessage: e.humanErrorMessage,
+        ),
+      );
+    } finally {
+      await packetStream?.dispose();
+      await socket?.close();
+    }
+  }
+
+  Future<void> _sendFilesBluetooth({
+    required String sessionId,
+    required BluetoothSocket socket,
+    required Map<String, SendingFile> files,
+  }) async {
+    for (final entry in files.entries) {
+      final file = entry.value;
+      final token = file.token;
+      if (token == null || file.status == FileStatus.skipped) {
+        continue;
+      }
+
+      state = state.updateSession(
+        sessionId: sessionId,
+        state: (s) => s?.withFileStatus(file.file.id, FileStatus.sending, null),
+      );
+
+      try {
+        await sendJsonPacket(
+          socket,
+          BluetoothPacketType.fileHeader,
+          {
+            'fileId': file.file.id,
+            'token': token,
+            'size': file.file.size,
+            'fileName': file.file.fileName,
+          },
+        );
+
+        var bytesSent = 0;
+        final stream = await _openSendingStream(file);
+        await for (final chunk in stream) {
+          final payload = chunk is Uint8List ? chunk : Uint8List.fromList(chunk);
+          await sendPacket(socket, BluetoothPacketType.fileChunk, payload);
+          bytesSent += payload.length;
+          ref
+              .notifier(progressProvider)
+              .setProgress(
+                sessionId: sessionId,
+                fileId: file.file.id,
+                progress: bytesSent / file.file.size,
+              );
+        }
+
+        await sendJsonPacket(socket, BluetoothPacketType.fileComplete, {'fileId': file.file.id});
+
+        state = state.updateSession(
+          sessionId: sessionId,
+          state: (s) => s?.withFileStatus(file.file.id, FileStatus.finished, null),
+        );
+      } catch (e, st) {
+        _logger.warning('Failed to send file over Bluetooth', e, st);
+        state = state.updateSession(
+          sessionId: sessionId,
+          state: (s) => s?.withFileStatus(file.file.id, FileStatus.failed, e.humanErrorMessage),
+        );
+      }
+    }
+
+    _finish(sessionId: sessionId);
+  }
+
+  Future<Stream<List<int>>> _openSendingStream(SendingFile file) async {
+    if (file.bytes != null) {
+      return Stream<List<int>>.value(file.bytes!);
+    }
+
+    final path = file.path;
+    if (path != null) {
+      if (path.startsWith('content://')) {
+        return uriContent.getContentStream(Uri.parse(path));
+      }
+      return File(path).openRead();
+    }
+
+    throw StateError('Unsupported file source for Bluetooth transfer: ${file.file.fileName}');
   }
 
   void _finish({required String sessionId}) {

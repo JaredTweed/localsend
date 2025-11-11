@@ -14,16 +14,29 @@ class NearbyDevicesState with NearbyDevicesStateMappable {
   /// We do not trust the fingerprint, so we allow multiple devices with the same fingerprint.
   final Map<String, Set<Device>> signalingDevices;
 
+  /// Devices that are discovered via Bluetooth.
+  /// Keyed by their fingerprint/address combination.
+  final Map<String, Device> bluetoothDevices;
+
   const NearbyDevicesState({
     required this.runningFavoriteScan,
     required this.runningIps,
     required this.devices,
     required this.signalingDevices,
+    required this.bluetoothDevices,
   });
 
   Map<String, Device> get allDevices {
     final Map<String, Device> allDevices = {};
     allDevices.addAll(devices);
+    for (final device in bluetoothDevices.values) {
+      final currentDevice = allDevices[device.fingerprint];
+      if (currentDevice != null && currentDevice.alias == device.alias) {
+        allDevices[device.fingerprint] = currentDevice.merge(device);
+      } else {
+        allDevices[device.fingerprint] = device;
+      }
+    }
     for (final devices in signalingDevices.values) {
       for (final device in devices) {
         final currentDevice = allDevices[device.fingerprint];

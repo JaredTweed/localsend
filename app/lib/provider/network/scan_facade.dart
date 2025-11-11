@@ -5,6 +5,7 @@ import 'package:localsend_app/pages/home_page.dart';
 import 'package:localsend_app/pages/home_page_controller.dart';
 import 'package:localsend_app/provider/favorites_provider.dart';
 import 'package:localsend_app/provider/local_ip_provider.dart';
+import 'package:localsend_app/provider/network/bluetooth/bluetooth_service.dart';
 import 'package:localsend_app/provider/network/nearby_devices_provider.dart';
 import 'package:localsend_app/provider/settings_provider.dart';
 import 'package:refena_flutter/refena_flutter.dart';
@@ -26,6 +27,7 @@ class StartSmartScan extends AsyncGlobalAction {
   Future<void> reduce() async {
     // Try performant Multicast/UDP method first
     ref.redux(nearbyDevicesProvider).dispatch(StartMulticastScan());
+    await ref.notifier(bluetoothServiceProvider).startScan();
 
     // At the same time, try to discover favorites
     final favorites = ref.read(favoritesProvider);

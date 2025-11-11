@@ -6,6 +6,7 @@ import 'package:common/isolate.dart';
 import 'package:common/model/dto/multicast_dto.dart';
 import 'package:localsend_app/model/cross_file.dart';
 import 'package:localsend_app/model/state/server/server_state.dart';
+import 'package:localsend_app/provider/network/bluetooth/bluetooth_receiver.dart';
 import 'package:localsend_app/provider/network/server/controller/receive_controller.dart';
 import 'package:localsend_app/provider/network/server/controller/send_controller.dart';
 import 'package:localsend_app/provider/network/server/server_utils.dart';
@@ -66,6 +67,7 @@ class ServerService extends Notifier<ServerState?> {
 
   late final _receiveController = ReceiveController(_serverUtils);
   late final _sendController = SendController(_serverUtils);
+  late final _bluetoothReceiver = BluetoothReceiverService(ref, _receiveController);
 
   ServerService();
 
@@ -154,11 +156,13 @@ class ServerService extends Notifier<ServerState?> {
     );
 
     state = newServerState;
+    await _bluetoothReceiver.start();
     return newServerState;
   }
 
   Future<void> stopServer() async {
     _logger.info('Stopping server...');
+    await _bluetoothReceiver.stop();
     await state?.httpServer.close();
     state = null;
     _logger.info('Server stopped.');
