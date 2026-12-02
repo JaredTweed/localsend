@@ -29,6 +29,8 @@ jobs:
           if [ -n "$framework" ]; then
             xcrun --sdk iphoneos swiftc -swift-version 5 -target arm64-apple-ios13.0 -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" -F "$(dirname "$framework")" -typecheck app/ios/Runner/WifiAwareController.swift
           fi
+      - name: Exercise the TCP bridge over loopback
+        run: python3 .github/wifi_aware_bridge_smoke.py
       - name: Build iOS app without signing
         working-directory: app
         run: flutter build ios --debug --no-codesign
