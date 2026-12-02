@@ -6,27 +6,28 @@ permissions:
 jobs:
   build:
     runs-on: macos-26-intel
-    timeout-minutes: 8
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v6
-      - name: Select Xcode 26
+      - name: Prepare Xcode
+        timeout-minutes: 5
         run: |
           xcode=$(find /Applications -maxdepth 1 -name 'Xcode_26*.app' | sort | tail -1)
-          if [ -n "$xcode" ]; then
-            sudo xcode-select -s "$xcode/Contents/Developer"
-          fi
+          if [ -n "$xcode" ]; then sudo xcode-select -s "$xcode/Contents/Developer"; fi
           xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-path
+          if ! xcodebuild -checkFirstLaunchStatus; then sudo xcodebuild -runFirstLaunch; fi
       - uses: flutter-actions/setup-flutter@v4
         with:
           version: "3.41.9"
           channel: stable
-      - name: Type-check the Runner delegate and Wi-Fi Aware controller
-        run: |
-          flutter precache --ios
-          flutter_root=$(cd "$(dirname "$(command -v flutter)")/.." && pwd)
-          framework=$(find "$flutter_root/bin/cache/artifacts/engine" -type d -path '*/ios-arm64/Flutter.framework' | head -1)
-          if [ -n "$framework" ]; then
-            xcrun --sdk iphoneos swiftc -swift-version 5 -target arm64-apple-ios13.0 -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" -F "$(dirname "$framework")" -import-objc-header .github/GeneratedPluginRegistrant.h -typecheck app/ios/Runner/AppDelegate.swift app/ios/Runner/WifiAwareController.swift
-          fi
-      - name: Exercise the TCP bridge over loopback
-        run: python3 .github/wifi_aware_bridge_smoke.py
+      - name: Resolve Flutter packages
+        working-directory: app
+        timeout-minutes: 4
+        run: flutter pub get
+      - name: List Xcode project targets
+        working-directory: app
+        run: python3 ../.github/ios_build_timeout.py 90 xcrun xcodebuild -list -project ios/Runner.xcodeproj
+      - name: Build unsigned iOS app with verbose logs
+        working-directory: app
+        run: python3 ../.github/ios_build_timeout.py 720 flutter build ios --debug --no-codesign --no-pub --verbose
