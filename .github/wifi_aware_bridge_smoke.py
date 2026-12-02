@@ -53,6 +53,9 @@ def run_mode(binary, mode):
                         right.sendall(b'reply')
                         right.shutdown(socket.SHUT_WR)
                         assert left.makefile('rb').read() == b'reply'
+                    elif mode == 'cancel':
+                        left.shutdown(socket.SHUT_WR)
+                        assert right.recv(1) == b''
                     elif mode == 'reset':
                         right.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack('ii', 1, 0))
                         right.close()

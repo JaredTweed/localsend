@@ -1,5 +1,6 @@
 name: Wi-Fi Aware iOS validation
 on:
+  workflow_dispatch:
   push:
     branches: [ci/wifi-aware-ios]
 permissions:
