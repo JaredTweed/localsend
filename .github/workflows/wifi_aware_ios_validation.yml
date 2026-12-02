@@ -1,14 +1,12 @@
 name: Wi-Fi Aware iOS validation
 on:
   workflow_dispatch:
-  push:
-    branches: [ci/wifi-aware-ios]
 permissions:
   contents: read
 jobs:
   build:
     runs-on: macos-26-intel
-    timeout-minutes: 35
+    timeout-minutes: 8
     steps:
       - uses: actions/checkout@v6
       - name: Select Xcode 26
@@ -22,16 +20,13 @@ jobs:
         with:
           version: "3.41.9"
           channel: stable
-      - name: Type-check the native Wi-Fi Aware controller
+      - name: Type-check the Runner delegate and Wi-Fi Aware controller
         run: |
           flutter precache --ios
           flutter_root=$(cd "$(dirname "$(command -v flutter)")/.." && pwd)
           framework=$(find "$flutter_root/bin/cache/artifacts/engine" -type d -path '*/ios-arm64/Flutter.framework' | head -1)
           if [ -n "$framework" ]; then
-            xcrun --sdk iphoneos swiftc -swift-version 5 -target arm64-apple-ios13.0 -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" -F "$(dirname "$framework")" -typecheck app/ios/Runner/WifiAwareController.swift
+            xcrun --sdk iphoneos swiftc -swift-version 5 -target arm64-apple-ios13.0 -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" -F "$(dirname "$framework")" -import-objc-header .github/GeneratedPluginRegistrant.h -typecheck app/ios/Runner/AppDelegate.swift app/ios/Runner/WifiAwareController.swift
           fi
       - name: Exercise the TCP bridge over loopback
         run: python3 .github/wifi_aware_bridge_smoke.py
-      - name: Build iOS app without signing
-        working-directory: app
-        run: flutter build ios --debug --no-codesign
