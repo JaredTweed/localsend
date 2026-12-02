@@ -1,0 +1,26 @@
+name: Wi-Fi Aware iOS validation
+on:
+  push:
+    branches: [ci/wifi-aware-ios]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v6
+      - name: Select Xcode 26
+        run: |
+          xcode=$(find /Applications -maxdepth 1 -name 'Xcode_26*.app' | sort | tail -1)
+          if [ -n "$xcode" ]; then
+            sudo xcode-select -s "$xcode/Contents/Developer"
+          fi
+          xcodebuild -version
+      - uses: flutter-actions/setup-flutter@v4
+        with:
+          version: "3.41.9"
+          channel: stable
+      - name: Build iOS app without signing
+        working-directory: app
+        run: flutter build ios --debug --no-codesign
